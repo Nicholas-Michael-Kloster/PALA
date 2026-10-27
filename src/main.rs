@@ -4722,6 +4722,41 @@ fn carve_device(
     Ok((all_findings, total_bad))
 }
 
+#[cfg(not(unix))]
+#[allow(clippy::too_many_arguments)]
+fn carve_device(
+    file: &File,
+    size: usize,
+    outdir: &Path,
+    sigs: &[DynSig],
+    quiet: bool,
+    emit_meta: bool,
+    max_override: Option<usize>,
+    frag_gap: usize,
+    state_path: Option<&Path>,
+    src_path: &str,
+    degraded_delay_us: u64,
+    align_bytes: usize,
+    state: &mut CarveState,
+) -> Result<(Vec<Finding>, u64)> {
+    let _ = (
+        file,
+        size,
+        outdir,
+        sigs,
+        quiet,
+        emit_meta,
+        max_override,
+        frag_gap,
+        state_path,
+        src_path,
+        degraded_delay_us,
+        align_bytes,
+        state,
+    );
+    anyhow::bail!("raw block-device recovery is supported only on Unix")
+}
+
 // ─── NTFS cluster-run stage 2 ────────────────────────────────────────────────
 //
 // For each ntfs_mft finding produced by the sig scan, reads the carved 1024-byte
@@ -5439,7 +5474,13 @@ fn unpack_zip_finding(
             continue;
         }
 
-        let member_name = zf.name().to_string();
+        let member_name = match zf.name() {
+            Ok(name) => name.into_owned(),
+            Err(_) => {
+                skipped += 1;
+                continue;
+            }
+        };
         let mut data = Vec::with_capacity((zf.size() as usize).min(8 * MB));
         let read_limit = (limit as u64).saturating_add(1);
         if zf.by_ref().take(read_limit).read_to_end(&mut data).is_err() || data.len() > limit {

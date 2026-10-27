@@ -22,6 +22,8 @@ Notable changes to PALA are recorded here. The format follows Keep a Changelog, 
 - Prevented custom corpus extensions from escaping the output directory and excessive record counts from forcing large allocations.
 - Prevented recovered files from being overwritten by subsequent runs.
 - Made checkpoint write failures visible to the caller.
+- Restored Windows disk-image builds with an explicit non-Unix raw-device fallback.
+- Upgraded to `zip 9.1.2` to address published archive-extraction advisories; malformed member names are skipped safely.
 
 ### Changed
 
