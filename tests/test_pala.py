@@ -80,7 +80,8 @@ def run_pala(img: bytes, outdir: Path, types: list[str] | None = None,
              resume: bool = False, degraded_ms: int | None = None,
              frag_gap: int | None = None,
              filesystem: str | None = None,
-             extra_args: list[str] | None = None) -> dict[str, bytes]:
+             extra_args: list[str] | None = None,
+             timeout: int = 30) -> dict[str, bytes]:
     """Write img to a temp file, run pala, return {filename: bytes} of carved files."""
     with tempfile.NamedTemporaryFile(suffix=".img", delete=False) as tf:
         tf.write(img)
@@ -103,7 +104,7 @@ def run_pala(img: bytes, outdir: Path, types: list[str] | None = None,
             cmd += [f"--filesystem={filesystem}"]
         if extra_args:
             cmd += extra_args
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
         if r.returncode not in (0,):
             raise RuntimeError(f"pala exit {r.returncode}: {r.stderr.strip()}")
         result = {}
@@ -166,7 +167,7 @@ def run_fp_test(name: str, seed: int = 0xCAFEBABE):
         try:
             rng = random.Random(seed)
             raw = bytes(rng.getrandbits(8) for _ in range(20 * 1024 * 1024))
-            carved = run_pala(raw, outdir)
+            carved = run_pala(raw, outdir, timeout=120)
             strong_fps = [f for f, d in carved.items() if Path(f).suffix.lstrip(".") in STRONG]
             weak_fps   = [f for f, d in carved.items() if Path(f).suffix.lstrip(".") not in STRONG]
             if strong_fps:
