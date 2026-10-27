@@ -1,7 +1,5 @@
 # PALA
 
-PALA is a read-only file carver and deleted-file recovery tool for disk images and raw block devices. It recovers data from known file signatures and, where supported, filesystem metadata.
-
 PALA is intended for incident response, forensic analysis, firmware examination, and accidental-deletion recovery. It cannot recover overwritten data or decrypt encrypted content.
 
 ## Small by design
