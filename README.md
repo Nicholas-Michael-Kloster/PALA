@@ -1,496 +1,370 @@
-<div align="center">
+# PALA
 
-<h1>PALA</h1>
+PALA is a read-only file carver and deleted-file recovery tool for disk images and raw block devices. It recovers data from known file signatures and, where supported, filesystem metadata.
 
-<p><strong>Taking up less space, to recover more.</strong></p>
+PALA is intended for incident response, forensic analysis, firmware examination, and accidental-deletion recovery. It cannot recover overwritten data or decrypt encrypted content.
 
-<p>Download it when you least expect to need it.<br>
-Keep it on hand for when Claude Code accidentally deletes that directory.</p>
+## Small by design
 
-<p>
-<a href="#features--benefits">Features & Benefits</a> &nbsp;|&nbsp;
-<a href="#the-pala-difference">What Makes It Different</a> &nbsp;|&nbsp;
-<a href="#use-cases">Use Cases</a> &nbsp;|&nbsp;
-<a href="#claude-code-integration">Claude Code</a> &nbsp;|&nbsp;
-<a href="#installation">Installation</a>
-</p>
+PALA's small size is a recovery-safety feature, not just a convenience. When a person or an LLM coding agent accidentally deletes a file, its old sectors become available for reuse. Downloading and installing a large recovery tool onto that same drive can overwrite the very data being recovered.
 
-</div>
+The release build is approximately 1 MiB on the primary platform. PALA can be kept on a USB drive before an accident, downloaded with minimal disk activity, and run directly from separate media without installation or a Python runtime. This reduces the footprint of obtaining the recovery tool itself; recovered output and reports must still go to a different drive.
 
----
+**Keep PALA on hand before you need it: a small, ready-to-run recovery tool for situations where every additional write can destroy deleted data.**
 
-## Features & Benefits
+## Safety first
 
-<img src="assets/accent.svg">
+Deleted data is overwritten by subsequent disk activity.
 
-**Smallest full-featured file carver available.**
+1. Stop using the source device. Do not install software, save reports, or write recovered files to it.
+2. Unmount the source when practical, or acquire a forensic image and work from that image.
+3. Do not modify a disk image while PALA is scanning it.
+4. Write output to a **different physical device** when scanning a raw block device.
+5. Run with the least privilege needed. Elevated privileges may be required to read a raw device, but are not required for ordinary image files.
 
-The 200MB recovery tool you just downloaded probably overwrote the files you are trying to recover. PALA is 988KB. Drop it on a USB stick. Run it without touching a single byte on the target drive.
+PALA refuses same-device output for raw block devices unless `--allow-same-device` is explicitly supplied. This override can destroy the data you are trying to recover. Disk-image scans emit a warning when the image and output share a filesystem device.
 
-Three recovery stages run in sequence. Each deduplicates against all prior stages by SHA256 - nothing is written twice.
+A normal run requires an empty output directory. PALA never overwrites an existing recovered file. Use `--resume` only to continue a previous run with the same source and output directory.
 
-<table>
-<tr>
-<td width="33%" valign="top">
-<strong>Stage 1 - Signature Carving</strong><br><br>
-Scans raw bytes for known file headers across 85+ types. No filesystem metadata required. Works on formatted, corrupted, or wiped drives.
-</td>
-<td width="33%" valign="top">
-<strong>Stage 2 - Inode Recovery</strong><br><br>
-Walks live filesystem metadata for ext2/3/4, NTFS, FAT32, and APFS. Recovers files whose directory entries still exist even after deletion.
-</td>
-<td width="33%" valign="top">
-<strong>Stage 3 - Cluster Analysis</strong><br><br>
-Parses NTFS MFT run lists and FAT32 deleted entries from raw cluster offsets. Recovers fragmented files that carving alone misses.
-</td>
-</tr>
-</table>
+## Recovery methods
 
-- **85+ file types** across media, documents, archives, forensic artifacts, firmware images, and memory captures
-- **Precision size parsers** for FLAC, LiME, SquashFS, U-Boot, FIT, cramfs, TAR, OGG, Zstandard, and RAR5 - header-derived exact boundaries, no static caps
-- **Entropy classification** identifies and optionally skips encrypted sectors to eliminate false-positive hits
-- **Container unpacking** (`--container-depth`) extracts member files from carved ZIP, DOCX, XLSX, JAR, and APK archives
-- **Sector-aligned scan** (`--align=N`) restricts matches to block-aligned offsets for raw block device forensics
-- **Structured JSON output** (`--json`) for automation, pipelines, and AI analysis
-- **Metadata extraction** (`--meta`) pulls EXIF, GPS, ELF headers, PE headers, and SQLite schema from recovered files
+PALA combines several recovery phases and deduplicates output by SHA-256.
 
----
+| Phase | Description | Availability |
+|---|---|---|
+| Deleted-inode recovery | Uses Sleuth Kit `fls` and `icat` to recover directory entries and file content retained in filesystem metadata | Optional; enabled by `--filesystem`, subject to Sleuth Kit filesystem support |
+| Signature carving | Finds and validates magic bytes, then uses end markers or format-specific size parsers to determine file boundaries | Disk images and raw block devices |
+| NTFS cluster-run recovery | Parses non-resident MFT `$DATA` run lists and reassembles file content | Regular disk-image files; resident `$DATA` is not recovered by this phase |
+| FAT32 deleted-entry recovery | Walks directories and follows available cluster chains, with contiguous-cluster prediction when chains were cleared | Regular disk-image files; heavily fragmented files may be incomplete |
+| ZIP member extraction | Expands supported ZIP-based containers one level deep | Optional; enabled by `--container-depth` for disk-image scans |
 
-## The PALA Difference
+Signature carving normally expects file content to be contiguous. Fragment merging can join adjacent same-type candidates and tolerate configured zero-filled gaps, but it is not a general fragmented-file recovery algorithm.
 
-<img src="assets/accent.svg">
+Raw block devices are read in 256 MiB windows with 64 MiB overlap. Files larger than the overlap can be incomplete when they cross a window boundary. The NTFS, FAT32, and ZIP post-processing phases currently run only for regular image files.
 
-<table>
-<tr>
-<td width="25%" align="center" valign="top">
-<br>
-<strong>Carving Without Compromise &raquo;</strong>
-<br><br>
-988KB static binary. No installer. No runtime.
-<br><br>
+## Supported platforms and dependencies
 
-- Fits on any USB stick
-- Zero writes to the source drive
-- Standard recovery tools are 200MB or more - the same space your deleted files occupy
+| Component | Requirement |
+|---|---|
+| Build | Rust stable toolchain |
+| Primary test platform | Linux |
+| Windows | Disk-image functionality is supported; Unix raw-device handling is not available |
+| Sleuth Kit | Optional runtime dependency for `--filesystem`; `fls` and `icat` must be on `PATH` |
+| Python | Not required to run PALA; Python 3 and Pillow are used by the integration tests |
 
-</td>
-<td width="25%" align="center" valign="top">
-<br>
-<strong>Precision Size Parsers &raquo;</strong>
-<br><br>
-Static caps produce garbage tails and truncated recoveries.
-<br><br>
+PALA does not require Python or an AI service at runtime. Filesystem support in `--filesystem=auto` depends on the installed Sleuth Kit build.
 
-- FLAC: walks METADATA_BLOCK chain, reads STREAMINFO total_samples
-- LiME: reads segment headers to compute exact dump extent
-- SquashFS, U-Boot, FIT, cramfs: all header-derived
-- TAR, OGG, Zstandard: header and block chain walkers
-- RAR5: VINT block walker stops at End of Archive block (type 5)
+## Build and installation
 
-</td>
-<td width="25%" align="center" valign="top">
-<br>
-<strong>Three-Stage Recovery &raquo;</strong>
-<br><br>
-Carving alone misses fragmented files.
-<br><br>
-
-- NTFS MFT $DATA run list parsing assembles files from non-contiguous clusters
-- FAT32 deleted-entry recovery uses contiguous cluster prediction
-- All three stages deduplicate against each other
-
-</td>
-<td width="25%" align="center" valign="top">
-<br>
-<strong>Pipeline Ready &raquo;</strong>
-<br><br>
-<code>--json</code> writes structured findings to stdout.
-<br><br>
-
-- Per-finding: offset, type, size, path, quality, sha256
-- Add <code>--meta</code> to include file metadata in JSON output
-- Pipe directly into Claude Code, jq, or any downstream processor
-
-</td>
-</tr>
-</table>
-
----
-
-## Use Cases
-
-<img src="assets/accent.svg">
-
-Runs on Linux and Windows. Works on disk images, raw block devices, and firmware flash dumps.
-
-<table>
-<tr>
-<td width="33%" align="center" valign="top">
-<br>
-<strong>INCIDENT RESPONSE</strong>
-<br><br>
-Recover deleted evidence from seized drives without installing software on the target system. Run from USB with no footprint on the source.
-<br><br>
-</td>
-<td width="33%" align="center" valign="top">
-<br>
-<strong>FORENSIC ANALYSIS</strong>
-<br><br>
-Reconstruct files from damaged or corrupted filesystems. No partition table or directory structure required. Raw bytes are enough.
-<br><br>
-</td>
-<td width="33%" align="center" valign="top">
-<br>
-<strong>FIRMWARE EXTRACTION</strong>
-<br><br>
-Carve SquashFS, JFFS2, UBIFS, U-Boot, FIT, and cramfs images from raw flash dumps with header-derived exact boundaries.
-<br><br>
-</td>
-</tr>
-<tr>
-<td width="33%" align="center" valign="top">
-<br>
-<strong>MEMORY FORENSICS</strong>
-<br><br>
-Recover LiME and HPAK acquisition images. The LiME size parser reads the segment chain to compute the exact dump extent.
-<br><br>
-</td>
-<td width="33%" align="center" valign="top">
-<br>
-<strong>MALWARE INVESTIGATION</strong>
-<br><br>
-Extract PE, ELF, DEX, and APK files from disk images where artifacts were cleared from the filesystem. No metadata needed.
-<br><br>
-</td>
-<td width="33%" align="center" valign="top">
-<br>
-<strong>CTF & RESEARCH</strong>
-<br><br>
-Custom signature corpus support (<code>.pala</code> format). Write a new file fingerprint in 10 lines of Python. Load it at runtime with <code>-c</code>.
-<br><br>
-</td>
-</tr>
-</table>
-
----
-
-## Claude Code Integration
-
-<img src="assets/accent.svg">
-
-PALA was built with Claude Code. It is designed to run inside a Claude Code session.
-
-The binary is 988KB. It runs from a USB stick. The full recovery workflow - disk enumeration, raw carving, result analysis, file identification - stays in a single terminal conversation without switching tools or losing context.
-
-**`--json` output is designed for AI consumption.** Every finding includes offset, type, extension, size, path, quality, and SHA256. Pipe it directly into a Claude Code session and ask it to identify which files match what you are looking for.
+From a source checkout:
 
 ```bash
-# Run recovery and write findings
-sudo pala /dev/sda /media/usb/recovered/ --json > findings.json
-
-# Ask Claude Code: "Read findings.json. Which files are most likely my deleted presentation?"
+cargo build --release --locked
 ```
 
-Claude reads the structured output, ranks candidates by type and size, explains what each recovered file probably contains, and tells you exactly which files to open first - all inside the same session.
+The executable is written to `target/release/pala`. Copy it to a location on your `PATH` or to removable media used for recovery work.
 
-```json
-{
-  "source": "/dev/sda",
-  "found": 47,
-  "findings": [
-    {
-      "offset": 1073741824,
-      "type": "jpeg",
-      "extension": "jpg",
-      "size": 3145728,
-      "path": "/media/usb/recovered/jpg_0001.jpg",
-      "quality": "complete",
-      "sha256": "a3f2...",
-      "meta": {
-        "make": "Apple",
-        "model": "iPhone 15 Pro",
-        "datetime_original": "2024:06:15 14:23:07",
-        "subsec_time_original": "823",
-        "gps_lat": 39.7392,
-        "gps_lon": -104.9903,
-        "gps_date": "2024:06:15"
-      }
-    }
-  ],
-  "session_summary": {
-    "bad_sectors": 0,
-    "merge_count": 3,
-    "partial_count": 1,
-    "files_per_gb": 2.74
-  }
-}
-```
-
----
-
-## Installation
-
-Requires Rust stable. No other build dependencies.
+For a locally optimized build:
 
 ```bash
-git clone https://github.com/Nicholas-Michael-Kloster/PALA.git
-cd PALA
-cargo build --release
+cargo install --path . --locked
 ```
 
-Binary lands at `target/release/pala`. Copy it to a USB stick or your PATH.
-
-For filesystem-aware recovery (`--filesystem`), The Sleuth Kit must be available at runtime. If absent, PALA warns and falls back to signature carving only.
+Optional Sleuth Kit installation on Debian/Ubuntu:
 
 ```bash
-# Debian/Ubuntu
 sudo apt install sleuthkit
-
-# macOS
-brew install sleuthkit
 ```
 
----
-
-## Quick Start
+On macOS with Homebrew:
 
 ```bash
-# Recover everything from a disk image
-pala disk.img recovered/
-
-# Recover only specific types from a live device
-sudo pala /dev/sdb recovered/ -t jpeg,pdf
-
-# Filesystem-aware recovery
-sudo pala /dev/sdb recovered/ --filesystem=auto
-
-# Firmware/embedded recovery
-pala firmware.bin recovered/ --triage-mode=firmware
-
-# Sector-aligned scan for block devices
-sudo pala /dev/sdb recovered/ --align=512
-
-# Structured output with embedded file metadata
-pala disk.img out/ --json --meta | jq '.findings[] | {ext, size, meta}'
-
-# Skip encrypted sectors, unpack ZIP members
-pala disk.img out/ --skip-high-entropy --container-depth
-
-# Windows forensic artifacts only (evtx, regf, lnk, pf, mdmp, usn_rec, ese)
-pala disk.img out/ --triage-mode=windows
-
-# Active Directory database recovery (ntds.dit and related ESE files)
-pala disk.img out/ -t ese
+brew install sleuth-kit
 ```
 
-**Critical:** the output directory must be on a different drive than the source. Writing recovered files to the same drive risks overwriting data you are trying to recover. PALA warns if source and output share a device.
+## Quick start
 
----
+List the built-in signature names:
 
-## Usage
-
+```bash
+pala --list
 ```
+
+Recover all supported types from an image:
+
+```bash
+pala disk.img /mnt/recovery/pala-output/
+```
+
+Recover selected types from a raw device:
+
+```bash
+sudo pala /dev/sdb /mnt/recovery/pala-output/ --types jpeg,png,pdf
+```
+
+Produce machine-readable output:
+
+```bash
+pala disk.img out/ --quiet --json --meta > findings.json
+```
+
+Inspect the JSON without writing progress messages into it:
+
+```bash
+jq '.findings[] | {type, extension, size, quality, path}' findings.json
+```
+
+Use Sleuth Kit deleted-inode recovery before signature carving:
+
+```bash
+pala disk.img out/ --filesystem=auto
+```
+
+## Command-line reference
+
+```text
 pala <source> <outdir> [OPTIONS]
-
-Options:
-  -t, --types <csv>         File types to recover (default: all)
-  -c, --corpus <path>       Load extra signatures from a PALA corpus file
-  -l, --list                List available types and exit
-  -q, --quiet               Suppress progress output (use with --json)
-      --json                Write structured JSON summary to stdout
-      --meta                Extract file metadata into JSON output (see --meta Fields below)
-      --max-size <bytes>    Maximum size per recovered file
-      --min-size <bytes>    Minimum size per recovered file
-  -n, --count <n>           Stop after recovering N files
-      --align <bytes>       Only match signatures at offsets that are multiples of N
-      --triage-mode <mode>  Limit types to a preset group:
-                            media | documents | executables | archives |
-                            email | windows | databases | memory | filesystem | firmware | forensic
-      --filesystem <fs>     Filesystem-aware inode recovery:
-                            auto | ext2 | ntfs | apfs | fat32
-      --skip-high-entropy   Skip sectors with Shannon entropy > 7.5
-      --container-depth     Extract member files from carved ZIP/DOCX/XLSX/PPTX containers
-      --frag-gap <bytes>    Tolerate gaps up to N zero bytes when reassembling fragments (default: 0)
-      --no-fat32-stage2     Disable FAT32 deleted-entry recovery stage
-  -h, --help                Show this help
 ```
 
----
+`source` is a disk image or raw block device opened read-only. `outdir` is the recovery output directory.
 
-## --meta Fields
+Most long options accept either `--option value` or `--option=value`.
 
-When `--meta` is passed alongside `--json`, each finding includes a `meta` object. Fields vary by file type.
+| Option | Meaning |
+|---|---|
+| `-t, --types <csv>` | Comma-separated signature names from `--list`; default is all built-in and loaded custom types |
+| `-c, --corpus <path>` | Load additional signatures from a PALA v1 corpus file |
+| `-l, --list` | List selected signature types and exit |
+| `-q, --quiet` | Suppress progress and per-file messages; JSON still goes to stdout |
+| `--json` | Write one JSON report to stdout |
+| `--meta` | Include supported JPEG, PNG, ELF, PE, NTFS MFT, and SQLite metadata in JSON findings |
+| `--min-size <bytes>` | Apply a global minimum recovered-file size; built-in per-type minimums still apply |
+| `--max-size <bytes>` | Override each signature's maximum carve window; also limits each extracted ZIP member |
+| `-n, --count <n>` | Stop after recovering N files in this invocation; N must be greater than zero |
+| `--resume` | Resume using `outdir/.pala-state.json`; source path and byte size must match |
+| `--degraded[=ms]` | On Unix raw devices, delay sector reads after repeated read errors; default delay is 1 ms, and 0 disables it |
+| `--filesystem <fs>` | Enable Sleuth Kit deleted-inode recovery |
+| `--align <bytes>` | Accept only signature starts aligned to N bytes; useful for sector-aligned scans |
+| `--triage-mode <mode>` | Restrict signatures to a named operational preset |
+| `--skip-high-entropy` | Skip findings whose starting 512-byte sector has Shannon entropy greater than 7.5 bits/byte |
+| `--container-depth` | Extract members from recovered ZIP, DOCX, XLSX, PPTX, JAR, and APK files |
+| `--frag-gap <bytes>` | Permit up to N zero-filled bytes between merged fragments; default is 0 |
+| `--no-fat32-stage2` | Disable FAT32 deleted-entry post-processing |
+| `--allow-same-device` | Explicitly permit unsafe output on a raw source device |
+| `-V, --version` | Print the package version and exit |
+| `-h, --help` | Print command help |
 
-| Type | Fields |
-|------|--------|
-| **jpeg** | `make`, `model`, `orientation`, `datetime_original`, `datetime_digitized`, `subsec_time_original`, `gps_lat`, `gps_lon`, `gps_date` |
-| **png** | `creation_time`, `software`, `author`, `comment`, `title`, `description`, `copyright`, `source` |
-| **elf** | `class` (ELF32/ELF64), `endian` (little/big), `type` (executable/shared/relocatable/core), `machine` (x86-64/ARM64/...) |
-| **pe** | `machine` (x64/x86/ARM64), `subsystem` (windows-gui/windows-cui/native/...), `compile_time`, `num_sections` |
-| **sqlite** | `page_size`, `page_count`, `journal_mode`, `application_id`, `user_version` |
-| **ntfs_mft** | `seq`, `flags`, `attr_types` |
+`--filesystem` accepts `auto`, `ext2`, `ext3`, `ext4`, `ntfs`, `apfs`, `fat12`, `fat16`, `fat32`, `hfs`, `ufs1`, and `ufs2`, subject to Sleuth Kit support. If Sleuth Kit is unavailable or cannot read the image, PALA reports the problem and continues with signature carving.
 
-`subsec_time_original` holds the sub-second precision component from EXIF tag 0x9011. `gps_date` is the GPS datestamp from GPS IFD tag 0x001D in `YYYY:MM:DD` format. Both fields are useful for detecting timestamp manipulation - a mismatch between `datetime_original` and `gps_date`, or a zeroed `subsec_time_original`, can indicate that the capture timestamp was edited after the fact.
+Triage presets are `media`, `documents`, `executables`, `archives`, `email`, `memory`, `filesystem`, `windows`, `databases`, `firmware`, and `forensic`. A preset restricts signatures; it does not invoke an AI service.
 
----
+## Output and recovery quality
 
-## Supported Types
+Recovered files use generated names such as `jpg_0001.jpg` and `pdf_0002.pdf`; original names are generally not preserved. Filesystem and container sources are identified in JSON.
 
-<details>
-<summary>85+ supported file types across 16 categories</summary>
+Each finding has one of these quality values:
 
-| Category | Types |
-|----------|-------|
-| **Images** | jpeg, png, gif87a, gif89a, bmp, tiff (LE/BE), psd, mng, jng, heic, heif, avif |
-| **Video** | mp4/mov, mkv/webm, riff (avi/wav/webp) |
-| **Audio** | mp3 (ID3), flac, aac (ADTS), ogg |
-| **Documents** | pdf, rtf, ole2 (doc/xls/ppt), zip (docx/xlsx/pptx/jar/apk), eml |
-| **Archives** | gz, 7z, rar, rar5, tar, xz, bz2, zstd |
-| **Databases** | sqlite, sqlite-wal, ese/edb (ntds.dit, SRUDB.dat, DataStore.edb, Windows.edb) |
-| **Executables** | elf, pe/mz, dex, art |
-| **Forensic - Windows** | evtx, regf, lnk, prefetch, thumbcache, hibernate, bsod dumps, mdmp (minidump), usn_rec ($USNJRNL:$J change journal) |
-| **Forensic - Filesystem** | ntfs-mft, fat32-fsinfo, ext2/3/4 superblock, ufs1/ufs2 superblock, apfs |
-| **Forensic - Memory** | lime, hpak |
-| **Forensic - Crypto** | luks, bitlocker |
-| **Forensic - Network** | pcap (LE/BE), pcapng |
-| **Forensic - Virtual** | vmdk, vhdx |
-| **Firmware** | squashfs (LE/BE/v3), jffs2 (LE/BE), ubifs, u-boot, fit/dtb, cramfs (LE/BE) |
-| **Certificates** | openssh private key, pem certificate chain, der certificate |
-| **Other** | iso9660, bplist, systemd journal |
+- `complete`: an end marker or usable format-specific boundary was found, or a filesystem-assisted read completed.
+- `partial`: the carve window or another limit was reached without a natural boundary.
+- `fragmented`: content was merged or assembled from filesystem runs. This label does not prove that every fragment is correct.
 
-</details>
+A `truncated` Boolean is included separately for compatibility. SHA-256 hashes are calculated over the recovered bytes, not the original file, so a hash match is possible only when recovery is byte-exact.
 
----
+On Unix, newly created output directories use mode `0700`, and recovered files and checkpoints use mode `0600`. Permissions on pre-existing directories are not changed. On other platforms, normal platform ACLs apply. Review access controls before recovering sensitive material.
 
-## JSON Output
+## JSON report
 
-`--json` writes a structured summary to stdout. The `source` field on each finding identifies which recovery stage produced it.
+`--json` writes to **stdout**. Diagnostics and progress are written to stderr. Redirect stdout to create a report:
+
+```bash
+pala disk.img out/ --quiet --json > findings.json
+```
+
+Example structure:
 
 ```json
 {
-  "source": "/dev/sdb",
-  "source_bytes": 17179869184,
-  "elapsed_ms": 8200,
-  "found": 47,
+  "source": "disk.img",
+  "output": "out",
+  "source_bytes": 1048576,
+  "elapsed_ms": 25,
+  "bad_sectors": 0,
+  "found": 1,
   "findings": [
     {
       "offset": 4096,
-      "type": "jpeg",
-      "extension": "jpg",
-      "size": 544,
-      "path": "recovered/jpg_0001.jpg",
-      "sha256": "a3f2...",
+      "type": "pdf",
+      "extension": "pdf",
+      "description": "PDF Document",
+      "size": 812,
+      "path": "out/pdf_0001.pdf",
+      "truncated": false,
       "quality": "complete",
-      "source": null
-    },
-    {
-      "offset": 0,
-      "type": "jpeg",
-      "extension": "jpg",
-      "size": 131072,
-      "path": "recovered/jpg_0002.jpg",
-      "sha256": "b7c4...",
-      "quality": "complete",
-      "source": "mft:00004000"
-    },
-    {
-      "offset": 0,
-      "type": "jpeg",
-      "extension": "jpg",
-      "size": 65536,
-      "path": "recovered/jpg_0003.jpg",
-      "sha256": "d1e9...",
-      "quality": "fragmented",
-      "source": "fat32:00000200"
+      "sha256": "…",
+      "source": "fat32:00000000"
     }
   ],
   "session_summary": {
     "bad_sectors": 0,
-    "merge_count": 3,
-    "partial_count": 1,
-    "files_per_gb": 2.74
+    "merge_count": 0,
+    "partial_count": 0,
+    "files_per_gb": 0.00
   }
 }
 ```
 
-| Field | Values |
-|-------|--------|
-| `source` | `null` (sig carve), `"mft:<hex>"` (NTFS stage-2), `"fat32:<hex>"` (FAT32 stage-2), `"inode:<path>"` (TSK), `"zip:<hex>:<member>"` (container) |
-| `quality` | `complete` (end marker found), `partial` (truncated at max-size), `fragmented` (non-contiguous clusters) |
+`source` inside a finding is omitted for ordinary signature hits. Other values include `inode:<inode>`, `mft:<offset>`, `fat32:<offset>`, and `zip:<offset>:<member>`. Optional fields include `meta`, `has_bad_sectors`, `bad_sector_offsets`, and `entropy_survey`.
 
----
+## Checkpoints and resume
 
-## Custom Signatures
-
-Load additional signatures at runtime with `-c`:
+PALA writes `.pala-state.json` in the output directory. It records source identity, source size, filename counters, emitted offsets, SHA-256 deduplication state, and completed raw-device chunks.
 
 ```bash
-pala disk.img out/ -c custom.pala
+pala disk.img out/ --resume
 ```
 
-Write a corpus file in Python:
+For regular images, completed work is deduplicated during a new scan. For raw block devices, completed chunks are skipped. Do not change the source, output directory, or signature configuration between attempts. A mismatched source path or byte size is rejected.
+
+Checkpoint replacement uses a temporary file and rename. A stale `.pala-state.json.tmp` indicates an interrupted checkpoint write and produces a warning.
+
+## ZIP extraction limits
+
+Container expansion is deliberately bounded to reduce decompression-bomb and disk-exhaustion risk:
+
+- At most 10,000 members are examined per archive.
+- The default maximum is 500 MiB per member; `--max-size` lowers or overrides this limit.
+- At most 1 GiB is extracted across a container-expansion run.
+- Nested containers are not recursively expanded.
+- Members exceeding a limit are skipped; unrelated recovery continues.
+
+Recovered archives can still be hostile or malformed. Do not open them with privileged applications merely because PALA recovered them.
+
+## Built-in file types
+
+The authoritative list is `pala --list`. Built-in categories include:
+
+| Category | Types |
+|---|---|
+| Images | JPEG, PNG, GIF87a/89a, BMP, TIFF LE/BE, PSD, MNG, JNG, HEIC, HEIF, AVIF |
+| Audio and video | RIFF/WAV/AVI/WebP, MKV/WebM, MP4/MOV, MP3 with ID3, FLAC, AAC/ADTS, OGG |
+| Documents | PDF, RTF, OLE2, ZIP and Office Open XML, EML |
+| Archives | ZIP, gzip, 7-Zip, RAR4/5, TAR, XZ, bzip2, Zstandard |
+| Databases | SQLite, SQLite WAL, ESE/JET Blue |
+| Executables | ELF, PE/MZ, DEX, ART |
+| Windows artifacts | EVTX, registry hives, LNK, Prefetch, thumbcache, hibernation, crash dumps, minidumps, USN records |
+| Filesystem structures | NTFS MFT, FAT32 FSINFO, ext2/3/4 and UFS superblocks, APFS container superblocks |
+| Memory acquisitions | LiME and HPAK |
+| Network captures | PCAP LE/BE and PCAPng |
+| Firmware | SquashFS, JFFS2, UBIFS, U-Boot, FIT/DTB, cramfs |
+| Other | LUKS and BitLocker headers, VMDK, VHDX, ISO 9660, binary plist, systemd journal, OpenSSH keys, PEM and DER certificates |
+
+Some formats have exact or bounded size parsers; others rely on conservative maximum windows or end markers. Recovery quality therefore varies by format. Detecting an encryption header does not provide access to encrypted content.
+
+## Custom signatures
+
+Load a PALA v1 corpus with:
+
+```bash
+pala disk.img out/ --corpus custom.pala
+```
+
+The binary layout is documented in `src/corpus.rs`. This example creates a corpus with one signature and no end marker:
 
 ```python
 import struct
 
-MAGIC = b"PALA"
 
-def make_corpus(sigs):
-    buf = MAGIC + b"\x01" + struct.pack("<I", len(sigs))
-    for s in sigs:
-        name  = s["name"].encode()
-        ext   = s["ext"].encode()
-        magic = s["magic"]
-        desc  = s["desc"].encode()
-        buf += bytes([len(name)]) + name
-        buf += bytes([len(ext)])  + ext
-        buf += bytes([len(magic)]) + magic
-        buf += b"\x00"  # flags
-        buf += b"\x00"  # magic_offset
-        buf += struct.pack("<Q", s["max_size"])
-        buf += struct.pack("<I", s["min_size"])
-        buf += bytes([len(desc)]) + desc
-    return buf
+def make_corpus(signatures):
+    output = b"PALA" + b"\x01" + struct.pack("<I", len(signatures))
+    for sig in signatures:
+        name = sig["name"].encode("utf-8")
+        extension = sig["extension"].encode("ascii")
+        magic = sig["magic"]
+        description = sig["description"].encode("utf-8")
+        output += bytes([len(name)]) + name
+        output += bytes([len(extension)]) + extension
+        output += bytes([len(magic)]) + magic
+        output += b"\x00"  # flags: no end marker or special handler
+        output += b"\x00"  # magic offset
+        output += struct.pack("<Q", sig["max_size"])
+        output += struct.pack("<I", sig["min_size"])
+        output += bytes([len(description)]) + description
+    return output
 
-open("custom.pala", "wb").write(make_corpus([{
-    "name": "mysave", "ext": "sav", "magic": b"MYSAVE\x01",
-    "max_size": 10 * 1024 * 1024, "min_size": 64, "desc": "My Game Save"
-}]))
+
+corpus = make_corpus([{
+    "name": "mysave",
+    "extension": "sav",
+    "magic": b"MYSAVE\x01",
+    "max_size": 10 * 1024 * 1024,
+    "min_size": 64,
+    "description": "My game save",
+}])
+
+with open("custom.pala", "wb") as file:
+    file.write(corpus)
 ```
 
-The full corpus format is documented in `src/corpus.rs`.
+Corpus files are untrusted input. PALA validates record counts, lengths, flags, size relationships, and filename extensions. Extensions are limited to 1–16 ASCII letters, digits, hyphens, or underscores. Empty magic, trailing data, and oversized serialized fields are rejected.
 
----
+## Operational troubleshooting
 
-## Known Issues
+**Output directory is not empty**
 
-- FAT32 stage-2 cluster prediction assumes unfragmented files; heavily fragmented volumes produce incomplete recoveries
-- JFFS2 and UBIFS do not carry a total-size field; PALA uses a conservative static cap for these formats
-- Files whose sectors have been overwritten by new data cannot be recovered
-- Encrypted volumes: PALA detects LUKS and BitLocker headers but cannot decrypt content
-- Hibernate recovery: if the drive resumed from hibernation, the `hiberfil.sys` header is zeroed; no magic bytes means no carve
+Use a new directory, or supply `--resume` only when continuing the same recovery. PALA does not overwrite earlier recoveries.
 
----
+**Output is on the source block device**
 
-## Getting Help
+Choose output on another physical device. `--allow-same-device` is intentionally unsafe and should not be part of a normal recovery procedure.
 
-Open an issue at [github.com/Nicholas-Michael-Kloster/PALA/issues](https://github.com/Nicholas-Michael-Kloster/PALA/issues). Include the error output and `pala --version`.
+**No files were recovered**
 
----
+Run without `--types`, check `--min-size` and `--align`, try the parent device rather than a partition, and confirm that the source contains unencrypted, unoverwritten data. Files without known signatures require filesystem-assisted recovery or a custom corpus.
 
-## Contributing
+**Recovered files are corrupt or unusually large**
 
-Contributions welcome. The most useful additions are new file signatures. Extend the `SIGS` array in `src/main.rs` with a magic byte sequence, an optional end marker or size field strategy, size bounds, and a short description.
+The content may be fragmented, overwritten, or bounded only by a maximum carve window. Review `quality`, `truncated`, size, and source fields. Try filesystem-assisted recovery where available.
 
----
+**Too many false positives**
 
-## Credits
+Restrict `--types`, use `--align=512` for sector-aligned media, consider `--skip-high-entropy`, and review results by hash and quality. Short magic sequences can occur in arbitrary data.
 
-See [CONTRIBUTORS.md](CONTRIBUTORS.md).
+**Sleuth Kit errors**
 
-- **Nicholas Kloster** ([@Nicholas-Michael-Kloster](https://github.com/Nicholas-Michael-Kloster)) - author
-- **Claude Code** ([claude.ai/code](https://claude.ai/code)) - filesystem recovery stages, MFT run list parsing, FAT32 deleted-entry recovery, entropy classification, ZIP container depth, firmware signatures, FLAC/LiME/SquashFS/U-Boot/FIT/cramfs/TAR/OGG/Zstandard/RAR5 size parsers, NTFS USN journal carving, ESE database signatures, EXIF metadata extraction, sector-aligned scan mode, and test suite
+Confirm that `fls` and `icat` are installed and support the source filesystem. Signature recovery continues without them.
 
----
+**Memory or disk pressure**
 
-MIT OR Apache-2.0
+Use `--types`, `--count`, and `--max-size`. Keep container expansion disabled unless needed, and ensure sufficient free space on the output device. Memory-mapped images require virtual address space proportional to image size; raw-device scans use bounded read windows but recovered candidates still consume memory and output space.
+
+## Development and verification
+
+```bash
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+cargo build --release --locked
+python3 tests/test_pala.py
+```
+
+The integration suite uses synthetic images and does not require sudo. Some filesystem tests are skipped when their external tools or Python modules are unavailable.
+
+See `CONTRIBUTING.md` for change requirements, `SECURITY.md` for security guidance, and `CHANGELOG.md` for release history.
+
+## Known limitations
+
+- Overwritten sectors are unrecoverable.
+- PALA does not decrypt LUKS, BitLocker, or other encrypted content.
+- Signature carving does not preserve directory structure and usually does not preserve filenames.
+- Arbitrary fragmented files cannot be reconstructed reliably by signature carving alone.
+- NTFS resident data, alternate data streams, and every NTFS attribute layout are not covered by the cluster-run phase.
+- FAT32 contiguous-cluster prediction can produce incorrect content on heavily fragmented volumes.
+- JFFS2, UBIFS, and formats without reliable boundaries may be recovered with trailing data or truncation.
+- Raw-device post-processing is more limited than regular-image post-processing.
+- Recovered content must be validated before it is trusted or opened.
+
+PALA is a recovery aid, not a guarantee of forensic completeness. For evidentiary use, document acquisition, tool versions, commands, hashes, and independent validation in accordance with your procedures.
+
+## License
+
+MIT OR Apache-2.0. See `LICENSE-MIT` and `LICENSE-APACHE`.

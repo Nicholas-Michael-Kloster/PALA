@@ -1,338 +1,122 @@
-# PALA - Claude Code Recovery Guide
+# PALA — operational reference for coding agents
 
-You accidentally deleted a file. This guide walks you through recovering it with PALA and Claude Code.
+PALA is a read-only file carver and deleted-file recovery tool. It scans disk images and raw block devices for file signatures and can also use filesystem metadata through Sleuth Kit, NTFS cluster runs, and FAT32 deleted entries.
 
----
+The authoritative operator guide is `README.md`.
 
-## Step 1 - Stop writing to the drive immediately
-
-Every byte written to the drive can overwrite the deleted file. Do not:
-
-- Save files to the drive where the deletion happened
-- Install software on that drive
-- Run the browser or any app that logs to that drive
-
-If you deleted from your main system drive (`/`), work fast.
-
----
-
-## Step 2 - Find your source drive
-
-Run this to list drives and their mount points:
+## Build and verify
 
 ```sh
-lsblk -o NAME,SIZE,TYPE,MOUNTPOINT
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+cargo build --release --locked
+python3 tests/test_pala.py
 ```
 
-Example output:
+Binary: `target/release/pala`
 
-```
-NAME   SIZE TYPE MOUNTPOINT
-sda    500G disk
-├─sda1   1G part /boot
-└─sda2 499G part /
-sdb    128G disk
-└─sdb1 128G part /media/usb
-```
+## Safe recovery rules
 
-Find the drive or partition where the deletion happened. You will use it as the PALA source (e.g. `/dev/sda2` or a disk image file).
+- Stop writes to the source. Do not modify an image while PALA has it mapped.
+- Put recovered output on a different physical device from a raw source device.
+- A normal run needs an empty output directory; PALA never overwrites recovered files.
+- Use `--resume` only with the original source and output directory.
+- Do not use `--allow-same-device` during ordinary recovery. It explicitly permits destructive output placement.
+- Recovered files may contain sensitive or hostile content. Protect output and validate files before opening them.
 
-Also check where you want to save recovered files:
+On Unix, new output directories are `0700`; recovered files and checkpoints are `0600`.
+
+## CLI
 
 ```sh
-df -h
+pala <source> <output_dir> [options]
 ```
 
----
-
-## Step 3 - Choose a safe output location
-
-**Critical:** The output directory must be on a **different drive** than the source. Writing recovered files to the same drive risks overwriting the data you are trying to recover.
-
-Good: source = `/dev/sda`, output = `/media/usb/recovered/`
-Bad: source = `/dev/sda`, output = `/home/user/recovered/`
-
-PALA warns you if source and output are on the same device:
-
-```
-WARNING: output directory is on the SAME device as the source.
-         Writing recovered files here risks overwriting the data you are
-         trying to recover.  Use a different drive for --output.
-```
-
-If you see this warning, stop and use a USB stick or external drive.
-
----
-
-## Step 4 - Build PALA (first time only)
+Common commands:
 
 ```sh
-cargo build --release
+# List canonical type names
+pala --list
+
+# Carve selected types from an image
+pala disk.img /media/usb/recovered/ -t jpeg,png,pdf
+
+# Write JSON to stdout, not to an automatic findings.json file
+pala disk.img /media/usb/recovered/ -q --json --meta > findings.json
+
+# Use Sleuth Kit deleted-inode recovery first (requires fls and icat)
+pala disk.img /media/usb/recovered/ --filesystem=auto
+
+# Resume an interrupted run
+pala disk.img /media/usb/recovered/ --resume
 ```
 
-The binary lands at `target/release/pala`. It is ~957KB. You can copy it to a USB stick.
+Important options:
 
-No internet connection required after the initial build. No installer. No runtime dependencies.
+| Option | Purpose |
+|---|---|
+| `-t, --types <csv>` | Restrict signature names |
+| `-c, --corpus <path>` | Load a PALA v1 custom signature corpus |
+| `--min-size <bytes>` | Global minimum output size |
+| `--max-size <bytes>` | Override per-type carve window and per-member ZIP limit |
+| `-n, --count <n>` | Stop after N recoveries in this invocation |
+| `--align <bytes>` | Require aligned signature offsets |
+| `--triage-mode <mode>` | Use a signature preset; no AI service is called |
+| `--skip-high-entropy` | Skip findings starting in sectors above entropy 7.5 |
+| `--container-depth` | Extract ZIP-based members with resource limits |
+| `--frag-gap <bytes>` | Permit zero-filled gaps during fragment merging |
+| `--degraded[=ms]` | Delay raw-device reads after bad sectors; default 1 ms |
+| `--no-fat32-stage2` | Disable FAT32 deleted-entry post-processing |
+| `-V, --version` | Print version |
 
----
+Run `pala --help` for the complete interface.
 
-## Step 5 - Run recovery
+## Recovery phases
 
-### Recover everything:
+1. Optional Sleuth Kit deleted-inode recovery (`--filesystem`).
+2. Signature carving with validation, boundary parsing, deduplication, and limited fragment merging.
+3. NTFS non-resident cluster-run recovery for regular image files.
+4. FAT32 deleted-entry recovery for regular image files.
+5. Optional one-level ZIP member extraction for regular image files.
 
-```sh
-sudo ./target/release/pala /dev/sda2 /media/usb/recovered/
-```
+Raw devices use 256 MiB windows with 64 MiB overlap. NTFS, FAT32, and ZIP post-processing currently run only for regular image files.
 
-`sudo` is needed to read a raw block device. Not needed for disk image files.
+## JSON findings
 
-### Recover only specific file types:
+`--json` writes one report to stdout. Diagnostics go to stderr.
 
-```sh
-sudo ./target/release/pala /dev/sda2 /media/usb/recovered/ -t jpeg,png,pdf
-```
-
-### List all supported types:
-
-```sh
-./target/release/pala --list
-```
-
-### Get structured output (pipe to jq or save for Claude):
-
-```sh
-sudo ./target/release/pala /dev/sda2 /media/usb/recovered/ --json > findings.json
-```
-
----
-
-## Step 6 - Check results
-
-Recovered files are named `{type}_{N:04}.{ext}` - for example `jpg_0001.jpg`, `pdf_0003.pdf`.
-
-A summary prints at the end:
-
-```
-pala: recovered 14 file(s) → /media/usb/recovered/
-pala: 7 jpg, 4 png, 3 pdf
-```
-
----
-
-## Working with Claude Code
-
-Claude Code can guide the full recovery session interactively. Here is what a typical session looks like.
-
----
-
-**You:** I accidentally deleted a folder of photos from my laptop. I have a USB drive plugged in. Where do I start?
-
-**Claude Code:** Run this to see your drives:
-
-```sh
-lsblk -o NAME,SIZE,TYPE,MOUNTPOINT
-```
-
-Paste the output here and I'll tell you which device to scan and how to safely route the output to your USB stick.
-
----
-
-**You:** [pastes lsblk output]
-
-**Claude Code:** Your main drive is `/dev/sda`. Your USB stick is at `/dev/sdb`, mounted at `/media/usb`. Run:
-
-```sh
-sudo ./target/release/pala /dev/sda /media/usb/recovered/ -t jpeg,png --json > /media/usb/findings.json
-```
-
-The `--json` flag writes a structured report alongside the recovered files. I can read that report and tell you which files are most likely to be the ones you deleted.
-
----
-
-**You:** [runs pala, then:] Done. Here's the findings file.
-
-**Claude Code:** [reads findings.json] I can see 47 JPEGs and 12 PNGs. The 6 largest JPEGs are between 2MB and 8MB - those are likely your camera photos. The smaller ones are probably thumbnails or embedded images from documents. Here are the ones to check first: `jpg_0003.jpg`, `jpg_0007.jpg`, `jpg_0012.jpg`.
-
----
-
-The JSON output from `--json` is structured for easy reading:
+Each finding can contain:
 
 ```json
 {
-  "source": "/dev/sda",
-  "source_bytes": 500107862016,
-  "elapsed_ms": 41200,
-  "found": 59,
-  "findings": [
-    {
-      "offset": 1073741824,
-      "type": "jpeg",
-      "extension": "jpg",
-      "description": "JPEG Image",
-      "size": 3145728,
-      "path": "/media/usb/recovered/jpg_0001.jpg",
-      "truncated": false,
-      "sha256": "a3f2..."
-    }
-  ]
+  "offset": 4096,
+  "type": "jpeg",
+  "extension": "jpg",
+  "description": "JPEG Image",
+  "size": 524288,
+  "path": "/media/usb/recovered/jpg_0001.jpg",
+  "truncated": false,
+  "quality": "complete",
+  "sha256": "…",
+  "meta": {}
 }
 ```
 
-### Other things to ask Claude Code
-
-- "I ran `pala --list` and see 49 types - which ones are most likely to contain my deleted presentation?"
-- "What does `truncated: true` mean in the JSON?"
-- "I found 0 files - what should I try next?"
-- "I have a proprietary file format I need to recover. How do I write a custom signature?"
-
----
+`quality` is `complete`, `partial`, or `fragmented`. Finding `source` values identify `inode:`, `mft:`, `fat32:`, or `zip:` recovery; it is omitted for ordinary signature hits. `sha256` covers recovered bytes and does not prove fidelity unless compared with a trusted original hash.
 
 ## Custom signatures
 
-If you need to recover a file type not built into PALA, you can write a custom signature corpus and load it with `-c`:
+The PALA v1 binary corpus format is specified in `src/corpus.rs`. `README.md` contains a Python builder example.
 
-```sh
-pala disk.img out/ -c my_game_saves.pala
-```
+Corpus extensions must be 1–16 ASCII letters, digits, hyphens, or underscores. Empty magic, invalid flags, implausible record counts, inconsistent sizes, trailing bytes, and fields exceeding the format's `u8` lengths are rejected.
 
-A corpus file is a small binary file containing one or more signature records. The format is documented in `src/corpus.rs`. To create one:
+## Recovery limits
 
-```python
-# example: add a signature for a proprietary save file
-import struct
+- Overwritten data cannot be recovered.
+- Encrypted content is detected but not decrypted.
+- Arbitrary fragmented files and original directory structures are not guaranteed.
+- Formats without reliable boundaries may include trailing data or be truncated.
+- FAT32 prediction and fragment merging can produce imperfect assemblies; review `quality` and validate content.
 
-PALA_MAGIC = b"PALA"
-VERSION = 0x01
-
-def make_corpus(sigs):
-    buf = PALA_MAGIC + bytes([VERSION]) + struct.pack("<I", len(sigs))
-    for s in sigs:
-        name  = s["name"].encode()
-        ext   = s["ext"].encode()
-        magic = s["magic"]
-        desc  = s["desc"].encode()
-        flags = 0  # no end_magic, no special handling
-        buf += bytes([len(name)]) + name
-        buf += bytes([len(ext)])  + ext
-        buf += bytes([len(magic)]) + magic
-        buf += bytes([flags])
-        buf += bytes([0])              # magic_offset
-        buf += struct.pack("<Q", s["max_size"])
-        buf += struct.pack("<I", s["min_size"])
-        buf += bytes([len(desc)]) + desc
-    return buf
-
-corpus = make_corpus([{
-    "name": "mysave",
-    "ext":  "sav",
-    "magic": b"MYSAVE\x01",
-    "max_size": 10 * 1024 * 1024,
-    "min_size": 64,
-    "desc": "My Game Save File",
-}])
-
-open("my_game_saves.pala", "wb").write(corpus)
-```
-
-Ask Claude Code: "I need to recover `.sav` files from a game. The file starts with `MYSAVE` followed by a version byte. How do I write a PALA corpus for this?"
-
----
-
-## Supported file types
-
-| Type | Extension | Description |
-|------|-----------|-------------|
-| jpeg | jpg | JPEG Image |
-| png | png | PNG Image |
-| gif87a / gif89a | gif | GIF Image |
-| bmp | bmp | BMP Image |
-| tiff_le / tiff_be | tif | TIFF Image |
-| psd | psd | Photoshop Document |
-| riff | wav / avi / webp | WAV Audio, AVI Video, WebP Image |
-| mkv | mkv | MKV / WebM Video |
-| mp4 | mp4 | MP4 / MOV Video |
-| mp3_id3 | mp3 | MP3 Audio |
-| flac | flac | FLAC Audio |
-| aac | aac | AAC Audio |
-| pdf | pdf | PDF Document |
-| rtf | rtf | RTF Document |
-| zip | zip / docx / xlsx / pptx | ZIP and Office Open XML |
-| ole2 | doc | Legacy Office (DOC / XLS / PPT) |
-| gz | gz | Gzip Archive |
-| 7z | 7z | 7-Zip Archive |
-| rar | rar | RAR Archive |
-| sqlite | db | SQLite Database |
-| eml | eml | Email (EML) |
-| evtx | evtx | Windows Event Log |
-| regf | dat | Windows Registry Hive |
-| lnk | lnk | Windows Shell Link |
-| pf | pf | Windows Prefetch |
-| thumbcache | db | Windows Thumbcache |
-| hibr / HIBR / wake / WAKE | bin | Windows Hibernate File |
-| pagedump / pagedu64 | dmp | Windows Memory Dump (BSOD) |
-| bplist | plist | Apple Binary Property List |
-| dex | dex | Android Dalvik Executable |
-| ntfs_mft | mft | NTFS MFT Entry |
-| fat32_fsinfo | fsinfo | FAT32 FSINFO Sector |
-| ext2_sb | sb | Ext2/3/4 Superblock |
-| ufs1_sb / ufs2_sb | ufs | UFS1/UFS2 Superblock |
-| lime | lime | Linux Memory Acquisition (LiME) |
-| hpak | hpak | HBGary Memory Acquisition (HPAK) |
-| elf | elf | ELF Binary |
-| pe | exe | PE/MZ Executable |
-| mng | mng | MNG Animation |
-| jng | jng | JNG Image |
-
----
-
-## Notes on what PALA can and cannot recover
-
-PALA uses **file carving** - it scans raw bytes for known file signatures (magic bytes). It does not use filesystem metadata.
-
-**PALA can recover:**
-- Files deleted with `rm`, moved to Trash then emptied, or lost after a format
-- Files from damaged or corrupted filesystems
-- Files from drives with missing partition tables
-
-**PALA cannot recover:**
-- Files whose disk sectors have been overwritten by new data
-- Files from drives with full-disk encryption (unless you have the key)
-- Files that were never written to disk (e.g. in-memory only)
-
-**Recovery likelihood is highest when:**
-- The deletion happened recently
-- Little or no new data has been written to the drive since
-
----
-
-## Troubleshooting
-
-**`Permission denied` reading a block device:**
-
-```sh
-sudo ./target/release/pala /dev/sda2 /media/usb/recovered/
-```
-
-**No files recovered:**
-
-- The sectors may have been overwritten. Run without `-t` to scan all types.
-- Try the parent device instead of a partition: `/dev/sda` instead of `/dev/sda2`.
-
-**Recovered files are corrupt:**
-
-- The file may have been partially overwritten. The recovered portion is still present.
-- JPEG and PNG use end markers so they are usually complete. TIFF and ZIP use internal size fields. Formats without size fields (MKV, MP3) may be truncated at the max size window.
-
-**Too many recovered files:**
-
-- Use `-t` to restrict to the type you care about.
-- Sort by size: the file you want likely has a specific size range.
-
-**PALA finds 0 hibr/hibernate files:**
-
-The drive may have resumed from hibernation, which zeros the `hiberfil.sys` header. No magic bytes → PALA cannot find it by signature. Manual recovery: extract `hiberfil.sys` by inode using the filesystem's undelete tools, then use Volatility `imagecopy` to reconstruct the image.
-
-**PALA crashes or exits non-zero:**
-
-- Run with `-q` removed to see per-file output.
-- Open an issue at https://github.com/Nicholas-Michael-Kloster/PALA with the error output and the pala version.
+When reporting a problem, include `pala --version`, the operating system, command, stderr, source type, and relevant JSON summary. Do not share sensitive disk images or recovered secrets.

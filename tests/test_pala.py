@@ -2119,8 +2119,8 @@ def main():
         _outer_img = b'\x00' * 1024 + _zip_bytes
         _ztd = tempfile.mkdtemp()
         try:
-            _zip_no_depth  = run_pala(_outer_img, Path(_ztd))
-            _zip_with_depth = run_pala(_outer_img, Path(_ztd), extra_args=["--container-depth"])
+            _zip_no_depth = run_pala(_outer_img, Path(_ztd) / "no-depth")
+            _zip_with_depth = run_pala(_outer_img, Path(_ztd) / "with-depth", extra_args=["--container-depth"])
             _nd_types = {k.rsplit(".", 1)[-1] for k in _zip_no_depth}
             _wd_types = {k.rsplit(".", 1)[-1] for k in _zip_with_depth}
             assert "zip" in _nd_types, "no-depth: expected ZIP"
@@ -2577,6 +2577,79 @@ def main():
         except Exception as _e:
             print(f"\r  {RED}FAIL{NC}  {_lbl} — {_e}")
             failed.append((_lbl, str(_e)))
+
+    # ── Production CLI and output-safety regressions ─────────────────────────
+    print("\n  CLI contract and output safety")
+
+    def cli_test(label, fn):
+        print(f"  {CYAN}....{NC}  {label}", end="", flush=True)
+        try:
+            fn()
+            print(f"\r  {GREEN}PASS{NC}  {label}")
+            passed.append(label)
+        except Exception as e:
+            print(f"\r  {RED}FAIL{NC}  {label} — {e}")
+            failed.append((label, str(e)))
+
+    def _version_help_and_unknown():
+        version = subprocess.run([str(PALA), "--version"], capture_output=True, text=True, timeout=10)
+        assert version.returncode == 0 and version.stdout.strip() == "pala 0.3.0", version
+        help_result = subprocess.run([str(PALA), "--help"], capture_output=True, text=True, timeout=10)
+        assert help_result.returncode == 0
+        assert "--min-size" in help_result.stderr and "--count" in help_result.stderr
+        invalid = subprocess.run([str(PALA), "--not-an-option"], capture_output=True, text=True, timeout=10)
+        assert invalid.returncode != 0 and "unknown option" in invalid.stderr
+
+    cli_test("--version, --help, and unknown-option handling", _version_help_and_unknown)
+
+    def _count_limit():
+        img = make_raw_image(make_pdf(), make_png())
+        with tempfile.TemporaryDirectory() as td:
+            carved = run_pala(img, Path(td), types=["pdf", "png"], extra_args=["--count=1"])
+            assert len(carved) == 1, list(carved)
+
+    cli_test("--count=1 stops after one recovered file", _count_limit)
+
+    def _minimum_size():
+        pdf = make_pdf()
+        database = make_sqlite()
+        threshold = (len(pdf) + len(database)) // 2
+        img = make_raw_image(pdf, database)
+        with tempfile.TemporaryDirectory() as td:
+            carved = run_pala(img, Path(td), types=["pdf", "sqlite"], extra_args=[f"--min-size={threshold}"])
+            assert any(name.endswith(".db") for name in carved), list(carved)
+            assert not any(name.endswith(".pdf") for name in carved), list(carved)
+
+    cli_test("--min-size filters every signature recovery", _minimum_size)
+
+    def _no_overwrite_and_private_output():
+        import stat
+        img = make_raw_image(make_pdf())
+        with tempfile.TemporaryDirectory() as parent:
+            out = Path(parent) / "results"
+            first = run_pala(img, out, types=["pdf"])
+            original = (out / "pdf_0001.pdf").read_bytes()
+            assert first
+            if os.name == "posix":
+                assert stat.S_IMODE(out.stat().st_mode) == 0o700
+                assert stat.S_IMODE((out / "pdf_0001.pdf").stat().st_mode) == 0o600
+            state = json.loads((out / ".pala-state.json").read_text())
+            assert state.get("seen_sha256"), state
+            with tempfile.NamedTemporaryFile(suffix=".img", delete=False) as tf:
+                tf.write(img)
+                image_path = tf.name
+            try:
+                second = subprocess.run(
+                    [str(PALA), image_path, str(out), "-q", "-t", "pdf"],
+                    capture_output=True, text=True, timeout=30,
+                )
+                assert second.returncode != 0, second.stderr
+                assert "not empty" in second.stderr, second.stderr
+            finally:
+                os.unlink(image_path)
+            assert (out / "pdf_0001.pdf").read_bytes() == original
+
+    cli_test("existing recoveries are never overwritten; output is private", _no_overwrite_and_private_output)
 
     # ── Summary ───────────────────────────────────────────────────────────────
     total = len(passed) + len(failed) + len(skipped)
