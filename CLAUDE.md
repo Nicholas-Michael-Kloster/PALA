@@ -1,8 +1,8 @@
 # PALA — operational reference for coding agents
 
-PALA is a read-only file carver and deleted-file recovery tool. It scans disk images and raw block devices for file signatures and can also use filesystem metadata through Sleuth Kit, NTFS cluster runs, and FAT32 deleted entries.
+PALA is a deleted-file recovery tool that writes recovered output without modifying the source image or device. It scans disk images and raw block devices for file signatures and can also use filesystem metadata through Sleuth Kit, NTFS cluster runs, and FAT32 deleted entries.
 
-The authoritative operator guide is `README.md`.
+The authoritative operator guide is `docs/operations.md`; `README.md` is the compact project overview.
 
 ## Build and verify
 

@@ -30,6 +30,7 @@ Notable changes to PALA are recorded here. The format follows Keep a Changelog, 
 - Normal runs now require an output directory without existing recovery results; use `--resume` to continue a previous run.
 - ZIP member extraction is limited to 10,000 examined members per archive, 500 MiB per member by default, and 1 GiB total per expansion run.
 - Replaced marketing-oriented documentation with operational behavior, support boundaries, resource limits, and recovery limitations.
+- Redesigned the README as a compact capability overview and moved the complete production runbook to `docs/operations.md`.
 
 ## 0.3.0
 
