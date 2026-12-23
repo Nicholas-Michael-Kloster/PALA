@@ -3,7 +3,7 @@ name        = "pala"
 version     = "0.3.0"
 edition     = "2021"
 license     = "MIT OR Apache-2.0"
-authors     = ["Nicholas Kloster"]
+authors     = ["Nicholas Michael Kloster"]
 description = "Filesystem-agnostic file carving and data recovery."
 repository  = "https://github.com/Nicholas-Michael-Kloster/PALA"
 
